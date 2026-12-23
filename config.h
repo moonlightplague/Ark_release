@@ -32,7 +32,7 @@ constexpr int MAP_CROP_X = 5,   MAP_CROP_Y = 40;    // 裁剪框左上角
 constexpr int MAP_CROP_W = 500, MAP_CROP_H = 370;   // 裁剪框宽、高
 
 // ---------- 时间 / 冷却 / 动画（秒或角度）----------
-const float DEPLOY_COOLDOWN = 30.f;   // 干员撤退/倒下后，多少秒才能再部署
+const float DEPLOY_COOLDOWN = 60.f;   // 干员撤退/倒下后，多少秒才能再部署
 const float ATK_ANIM_TIME  = 0.18f;   // 攻击动画时长（秒）
 const float ATK_WOBBLE_DEG = 12.f;    // 攻击时贴图最大摇摆角度
 const float PROJECTILE_SPEED = 1000.f;      // 弹体飞行速度（像素/秒，决定飞行时长）
@@ -42,8 +42,8 @@ const float SNIPER_ARROW_BASE_DEG = 45.f;   // 箭矢贴图原生朝向修正（
 // ---------- 本局关卡参数（在这里调本关的初始费用/回费/生命/上限）----------
 // Game 构造用它开局（main.cpp 里 `Game game;` 即用下面这些默认值）。纯 int/float，无库依赖。
 struct GameConfig {
-    int   startDp     = 25;     // 初始部署费用
+    int   startDp     = 0;      // 初始部署费用（=0 → 开局逼玩家先铺先锋滚经济，突出先锋）
     float dpInterval  = 1.0f;   // 每隔多少秒回 1 点部署费（越小 = 回费/增长越快）
     int   startLife   = 100;    // 初始生命值
-    int   maxDeployed = 5;      // 场上最多同时部署几个干员
+    int   maxDeployed = 7;      // 场上最多同时部署几个干员
 };

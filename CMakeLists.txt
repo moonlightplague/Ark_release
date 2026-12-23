@@ -30,8 +30,8 @@ if(TARGET freetype)
     set_target_properties(freetype PROPERTIES UNITY_BUILD OFF)
 endif()
 
-# 拆分后有 3 个源文件（config.h/game.h/render.h 是头文件，不在这里列）：
-#   main.cpp   总控        game.cpp   后端·规则        render.cpp 前端·美术
-add_executable(ark main.cpp game.cpp render.cpp)
+# 拆分后有 4 个源文件（config.h/game.h/skill.h/render.h 是头文件，不在这里列）：
+#   main.cpp 总控   game.cpp 后端·规则   skill.cpp 技能/增益   render.cpp 前端·美术
+add_executable(ark main.cpp game.cpp skill.cpp render.cpp)
 target_link_libraries(ark PRIVATE SFML::Graphics SFML::Window SFML::System)
 set_target_properties(ark PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}")   # ark.exe 生成到项目根目录

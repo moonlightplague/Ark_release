@@ -36,13 +36,25 @@ static bool        hasCostTex = false;
 static sf::Texture enemyTex[ENEMY_TYPES];
 static bool        hasEnemyTex[ENEMY_TYPES] = {};
 
-// 干员贴图：_avatar 头像（部署卡）/ _model Q 版（地图上）/ _hit 弹道（远程开火特效）。全部前缀 = OP_DEF[op_id].asset。
-static sf::Texture opAvatarTex[OP_COUNTS];   // 部署卡头像 operator/<asset>_avatar.png（256² 方图，填满卡片）
+// 干员贴图：_avatar 头像（部署卡）/ _fig 立绘（左侧信息面板）/ _model Q 版（地图上）/ _hit 弹道（远程开火特效）。全部前缀 = OP_DEF[op_id].asset。
+static sf::Texture opAvatarTex[OP_COUNTS];    // 部署卡头像 operator/<asset>_avatar.png（256² 方图，直接填满卡片）
+static sf::Texture opFigTex[OP_COUNTS];
 static sf::Texture opModelTex[OP_COUNTS];
 static sf::Texture opHitTex[OP_COUNTS];      // 弹道贴图 effect/<asset>_hit.png（近战干员没有，留空）
-static bool hasOpAvatar[OP_COUNTS]   = {};
+static bool hasOpAvatar[OP_COUNTS] = {};
+static bool hasOpFig[OP_COUNTS]   = {};
 static bool hasOpModel[OP_COUNTS] = {};
 static bool hasOpHit[OP_COUNTS]   = {};
+static sf::IntRect figBBox[OP_COUNTS];   // 每个 _fig 里人物的非透明包围盒（左侧信息面板按它定位立绘）
+
+// 技能 UI 贴图：技能图标（一员一个，graphics/skill/<asset>_skill.png）+ 技力(SP)条 + 就绪标记。
+static sf::Texture skillTex[OP_COUNTS];
+static bool        hasSkillTex[OP_COUNTS] = {};
+static sf::Texture spBackTex, spFillTex;                 // 技力条：空条 / 满条
+static bool        hasSpBack = false, hasSpFill = false;
+static sf::Texture readyTex;        // 就绪：头顶标记 graphics/ui/skill_ready.png
+static sf::Texture readyIconTex;    // 就绪：技能图标下方 graphics/ui/skill_ready_icon.png
+static bool        hasReadyTex = false, hasReadyIconTex = false;
 
 
 // 根据地形字符返回「叠加色」——半透明，盖在背景图上，让背景氛围透出来。（纯视觉映射，归前端）
@@ -64,6 +76,7 @@ static const sf::Color ROLE_COLOR[] = {
     sf::Color( 80, 170, 255),   // OP_SNIPER   狙击：蓝
     sf::Color(240, 200,  60),   // OP_DEFENDER 重装：黄
     sf::Color(200,  90, 230),   // OP_CASTER   术师：紫
+    sf::Color(230,  90,  90),   // OP_VANGUARD 先锋：红（占位色，可改）
 };
 // 某个干员(op_id)的主题色 = 它职业的主题色。
 static sf::Color operatorColor(int op_id) { return ROLE_COLOR[OP_DEF[op_id].role]; }
@@ -72,9 +85,9 @@ static sf::Color operatorColor(int op_id) { return ROLE_COLOR[OP_DEF[op_id].role
 //   ROLE_NAME —— 信息卡右上角显示的职业名（例如「重装干员」）。
 //   ROLE_ICON —— 职业图标文件名：graphics/ui/class_<icon>.png，部署卡右上角显示。
 // 加干员不用碰这里（同职业自动同名同图标）。
-static const int    ROLE_COUNTS  = 3;   // 职业数
-static const char*  ROLE_NAME[ROLE_COUNTS] = { "狙击干员", "重装干员", "术师干员" };
-static const char*  ROLE_ICON[ROLE_COUNTS] = { "sniper",   "defender", "caster"   };
+static const int    ROLE_COUNTS  = 4;   // 职业数
+static const char*  ROLE_NAME[ROLE_COUNTS] = { "狙击干员", "重装干员", "术师干员", "先锋干员" };
+static const char*  ROLE_ICON[ROLE_COUNTS] = { "sniper",   "defender", "caster",   "vanguard" };
 static sf::Texture  classTex[ROLE_COUNTS];
 static bool         hasClassTex[ROLE_COUNTS] = {};
 
@@ -130,14 +143,38 @@ void loadAssets()
         if (!hasClassTex[role])
             std::cerr << "[提示] 未找到职业图标 " << path << "，部署卡不显示职业图标。\n";
     }
-    // 干员美术全按 OP_DEF[op_id].asset 派生：operator/<asset>_avatar|_model.png + effect/<asset>_hit.png（弹道）。
+    // 干员美术全按 OP_DEF[op_id].asset 派生：operator/<asset>_avatar|_fig|_model.png + effect/<asset>_hit.png（弹道）。
     for (int op_id = 0; op_id < OP_COUNTS; op_id++)
     {
         std::string base = std::string("graphics/operator/") + OP_DEF[op_id].asset;
         hasOpAvatar[op_id] = opAvatarTex[op_id].loadFromFile(base + "_avatar.png");   // 部署卡头像
+        hasOpFig[op_id]   = opFigTex[op_id].loadFromFile(base + "_fig.png");
         hasOpModel[op_id] = opModelTex[op_id].loadFromFile(base + "_model.png");
-        if (!hasOpAvatar[op_id] || !hasOpModel[op_id])
-            std::cerr << "[提示] 干员素材缺失：" << base << "_avatar/_model.png\n";
+        if (!hasOpFig[op_id] || !hasOpModel[op_id])
+            std::cerr << "[提示] 干员素材缺失：" << base << "_fig/_model.png\n";
+        if (hasOpFig[op_id])   // 扫非透明像素求人物包围盒（降采样，一次性；左侧面板按它定位立绘）
+        {
+            sf::Image img = opFigTex[op_id].copyToImage();
+            sf::Vector2u sz = img.getSize();
+            unsigned minX = sz.x, minY = sz.y, maxX = 0, maxY = 0;
+            bool any = false;
+            for (unsigned yy = 0; yy < sz.y; yy += 4)
+                for (unsigned xx = 0; xx < sz.x; xx += 4)
+                    if (img.getPixel(sf::Vector2u{xx, yy}).a > 16)
+                    {
+                        any = true;
+                        if (xx < minX) minX = xx;
+                        if (xx > maxX) maxX = xx;
+                        if (yy < minY) minY = yy;
+                        if (yy > maxY) maxY = yy;
+                    }
+            figBBox[op_id] = any
+                ? sf::IntRect({int(minX), int(minY)}, {int(maxX - minX), int(maxY - minY)})
+                : sf::IntRect({0, 0}, {int(sz.x), int(sz.y)});
+        }
+        // 技能图标：graphics/skill/<asset>_skill.png（缺图静默兜底，不刷屏）。
+        hasSkillTex[op_id] = skillTex[op_id].loadFromFile(
+            std::string("graphics/skill/") + OP_DEF[op_id].asset + "_skill.png");
         // 弹道贴图：只有远程干员(rangeRadius>0)才有 _hit；近战干员不去加载（免得 SFML 报找不到图）。
         if (OP_DEF[op_id].cs.rangeRadius > 0)
         {
@@ -147,6 +184,15 @@ void loadAssets()
                 std::cerr << "[提示] 远程干员弹道贴图缺失：graphics/effect/" << OP_DEF[op_id].asset << "_hit.png，改用小圆点。\n";
         }
     }
+    // 技力条 + 技能就绪标记
+    hasSpBack = spBackTex.loadFromFile("graphics/ui/slider_sp_back.png");
+    hasSpFill = spFillTex.loadFromFile("graphics/ui/slider_sp_fill.png");
+    if (!hasSpBack || !hasSpFill)
+        std::cerr << "[提示] 未找到技力条贴图 graphics/ui/slider_sp_back/fill.png，改用纯色条。\n";
+    hasReadyTex     = readyTex.loadFromFile("graphics/ui/skill_ready.png");
+    hasReadyIconTex = readyIconTex.loadFromFile("graphics/ui/skill_ready_icon.png");
+    if (!hasReadyTex || !hasReadyIconTex)
+        std::cerr << "[提示] 未找到技能就绪贴图 graphics/ui/skill_ready(_icon).png。\n";
 }
 
 
@@ -155,23 +201,25 @@ void loadAssets()
 // ============================================================
 
 // 在 (cx, topY) 处画一条血条：空条铺底，满条按 frac(0..1) 从左裁剪。敌人/干员共用。
-static void drawHpBar(sf::RenderWindow& win, float cx, float topY, float frac)
+// 通用条：空条(back)铺满 + 满条(fill)按 frac 从左裁剪；缺图兜底纯色。hp / sp 条共用。
+static void drawBar(sf::RenderWindow& win, float cx, float topY, float barW, float barH, float frac,
+                    const sf::Texture& backTex, const sf::Texture& fillTex, bool hasBack, bool hasFill,
+                    sf::Color fbBg, sf::Color fbFg)
 {
     if (frac < 0.f) frac = 0.f;
     if (frac > 1.f) frac = 1.f;
-    const float barW = CELL_W * 0.66f, barH = 7.f;
     float left = cx - barW / 2.f;
 
-    if (hasHpBack && hasHpFill)
+    if (hasBack && hasFill)
     {
-        sf::Sprite back(hpBackTex);                       // 空条（背景）铺满整条
-        sf::Vector2u bs = hpBackTex.getSize();
+        sf::Sprite back(backTex);                         // 空条（背景）铺满整条
+        sf::Vector2u bs = backTex.getSize();
         back.setScale(sf::Vector2f{ barW / float(bs.x), barH / float(bs.y) });
         back.setPosition(sf::Vector2f{ left, topY });
         win.draw(back);
 
-        sf::Sprite fill(hpFillTex);                       // 满条（前景）按血量比例从左裁剪
-        sf::Vector2u fs = hpFillTex.getSize();
+        sf::Sprite fill(fillTex);                         // 满条（前景）按比例从左裁剪
+        sf::Vector2u fs = fillTex.getSize();
         int clipW = int(fs.x * frac);
         if (clipW < 1 && frac > 0.f) clipW = 1;
         fill.setTextureRect(sf::IntRect({0, 0}, {clipW, int(fs.y)}));
@@ -179,17 +227,24 @@ static void drawHpBar(sf::RenderWindow& win, float cx, float topY, float frac)
         fill.setPosition(sf::Vector2f{ left, topY });
         win.draw(fill);
     }
-    else   // 兜底：灰底 + 绿条
+    else   // 兜底：纯色底 + 纯色条
     {
         sf::RectangleShape bg(sf::Vector2f{barW, barH});
         bg.setPosition(sf::Vector2f{left, topY});
-        bg.setFillColor(sf::Color(40, 40, 48, 220));
+        bg.setFillColor(fbBg);
         win.draw(bg);
         sf::RectangleShape fg(sf::Vector2f{barW * frac, barH});
         fg.setPosition(sf::Vector2f{left, topY});
-        fg.setFillColor(sf::Color(80, 200, 90));
+        fg.setFillColor(fbFg);
         win.draw(fg);
     }
+}
+
+// 血条：调用通用条（hp 贴图 + 绿色兜底）。
+static void drawHpBar(sf::RenderWindow& win, float cx, float topY, float frac)
+{
+    drawBar(win, cx, topY, CELL_W * 0.66f, 7.f, frac, hpBackTex, hpFillTex, hasHpBack, hasHpFill,
+            sf::Color(40, 40, 48, 220), sf::Color(80, 200, 90));
 }
 
 
@@ -271,6 +326,67 @@ static void drawOperator(sf::RenderWindow& win, const Operator& o)
     float barTop = center.y - CELL_H * 0.5f;
     if (barTop < 2.f) barTop = 2.f;
     drawHpBar(win, center.x, barTop, o.hpRatio());
+
+    // 技力(SP)条 + 就绪标记：只对有技能的干员画（sp 条紧贴 hp 条正下方）。
+    if (o.skill)
+    {
+        const float barH = 7.f;
+        float spTop = barTop + barH + 2.f;
+        float total = o.skill->totalSP;
+        float frac  = total > 0.f ? o.skill->currentSP / total : 0.f;
+        drawBar(win, center.x, spTop, CELL_W * 0.66f, barH, frac,
+                spBackTex, spFillTex, hasSpBack, hasSpFill,
+                sf::Color(40, 40, 48, 220), sf::Color(235, 205, 70));   // sp 兜底：黄
+
+        if (o.skill->currentSP >= total && hasReadyTex)                  // 技能就绪 → 头顶（sp 条下方）标记
+        {
+            sf::Sprite rd(readyTex);
+            sf::Vector2u ts = readyTex.getSize();
+            float sc = (CELL_W * 0.32f) / float(ts.x);
+            rd.setScale(sf::Vector2f{sc, sc});
+            rd.setOrigin(rd.getLocalBounds().size / 2.f);
+            rd.setPosition(sf::Vector2f{center.x, spTop + barH + rd.getGlobalBounds().size.y * 0.5f + 2.f});
+            win.draw(rd);
+        }
+    }
+
+    // 生效中的增益(buff)：绿色小字「横向居中」排在干员脚下；标签多了就整行等比缩小，保证不出格子。
+    if (hasFont && !o.buffs.empty())
+    {
+        // 第一趟：把每个非空标签的 Text 建好、累加总宽（含标签间距）。
+        std::vector<sf::Text> tags;
+        const float gap = 6.f;                              // 标签之间的间距（缩放前）
+        float totalW = 0.f;
+        for (const auto& b : o.buffs)
+        {
+            if (!b->label || b->label[0] == '\0') continue; // 空标签不显示
+            std::string s = b->label;
+            sf::Text t(font, sf::String::fromUtf8(s.begin(), s.end()), 13);
+            t.setStyle(sf::Text::Bold);
+            t.setFillColor(sf::Color(105, 225, 120));       // 固定绿色
+            t.setOutlineThickness(1.5f);
+            t.setOutlineColor(sf::Color(0, 0, 0, 200));     // 细黑描边，杂背景上也看得清
+            totalW += t.getLocalBounds().size.x;
+            tags.push_back(std::move(t));
+        }
+        if (!tags.empty())
+        {
+            totalW += gap * float(tags.size() - 1);         // 补上标签间距
+            float maxW  = CELL_W * 0.94f;                   // 留一点边距，别贴到格子边
+            float scale = (totalW > maxW) ? maxW / totalW : 1.f;   // 太宽就整体缩小，保证不出格
+            float footY = center.y + CELL_H * 0.44f;        // 干员脚下（按格子锚定，与头顶血条对称）
+            float x     = center.x - (totalW * scale) / 2.f;       // 从左端起，使整行水平居中
+            for (auto& t : tags)
+            {
+                sf::FloatRect bb = t.getLocalBounds();
+                t.setOrigin(sf::Vector2f{bb.position.x, bb.position.y + bb.size.y / 2.f});  // 锚点=左边缘、竖直居中
+                t.setScale(sf::Vector2f{scale, scale});
+                t.setPosition(sf::Vector2f{x, footY});
+                win.draw(t);
+                x += (bb.size.x + gap) * scale;             // 前进一个（缩放后的）标签宽 + 间距
+            }
+        }
+    }
 }
 
 
@@ -331,6 +447,8 @@ static void drawHud(sf::RenderWindow& win)
     line(95,  "   重装→地面 / 远程→高台", sf::Color(140, 145, 155), 13);
     line(122, "· 点场上干员 → 撤退按钮",  sf::Color(185, 190, 200), 15);
     line(144, "   再点按钮确认撤退",       sf::Color(140, 145, 155), 13);
+    line(166, "· 点右下技能图标 → 放技能", sf::Color(185, 190, 200), 15);
+    line(187, "   技力满(图标变亮)才可放",  sf::Color(140, 145, 155), 13);
 }
 
 // 正上方中间：进度（已清/总数）+ 剩余生命（叠在棋盘顶部，垫半透明底条便于看清）。
@@ -378,48 +496,91 @@ static void drawSelectedRange(sf::RenderWindow& win, const Game& g)
 }
 
 // 被点选干员的信息小卡：名称 / 当前血量 / 攻击 / 防御 / 攻击类型（画在单位之上）。
+// 点选干员时，屏幕左侧浮出立绘的一竖条 + 信息块叠在其上（仿 ref.png 左侧面板）。
 static void drawSelectedInfo(sf::RenderWindow& win, const Game& g)
 {
     const Operator* op = g.selectedOperator();
-    if (!op || !hasFont) return;
-    const float pw = 150.f, ph = 82.f;
-    float px = (op->cell.col + 1) * CELL_W + 6.f;                          // 优先放格子右侧
-    if (px + pw > float(BOARD_W)) px = op->cell.col * CELL_W - pw - 6.f;   // 放不下改左侧
-    if (px < 4.f) px = 4.f;
-    float py = op->cell.row * CELL_H;
-    if (py + ph > float(BOARD_H)) py = float(BOARD_H) - ph - 2.f;
-    if (py < 2.f) py = 2.f;
+    if (!op) return;
 
-    sf::RectangleShape card(sf::Vector2f{pw, ph});
-    card.setPosition(sf::Vector2f{px, py});
-    card.setFillColor(sf::Color(18, 20, 28, 215));
-    card.setOutlineThickness(-2.f);
-    card.setOutlineColor(operatorColor(op->id));
-    win.draw(card);
+    const float x = 18.f, y = float(BOARD_H) - 264.f;   // 信息块贴地图区左下
+    const int   role  = OP_DEF[op->id].role;
+    sf::Color   roleC = operatorColor(op->id);
 
-    auto text = [&](const std::string& s, float oy, unsigned size, sf::Color c, bool bold) {
+    // 1) 立绘：按人物包围盒定位（头顶对齐屏幕顶、水平居中、等比缩放），上下边缘 alpha 渐隐融入背景。
+    if (hasOpFig[op->id])
+    {
+        sf::IntRect  bb  = figBBox[op->id];
+        sf::Vector2u tsz = opFigTex[op->id].getSize();
+        float cx   = float(bb.position.x) + float(bb.size.x) / 2.f;   // 人物水平中心
+        float topY = float(bb.position.y);                           // 人物头顶
+        float pw   = float(bb.size.x);                               // 人物宽
+
+        const float dispW = 300.f, fillRatio = 0.92f;                // 人物宽占显示框比例（越大人物越大）
+        float sc    = dispW * fillRatio / pw;                        // 等比缩放
+        float cropW = dispW / sc;
+        float x0 = cx - cropW / 2.f;                                 // 水平以人物中心居中
+        float y0 = topY - 8.f / sc; if (y0 < 0.f) y0 = 0.f;          // 头顶对齐（留一点余量）
+        float cropH = float(tsz.y) - y0;                            // 头顶到图底
+        float dispH = cropH * sc;
+        if (dispH > float(BOARD_H)) { dispH = float(BOARD_H); cropH = dispH / sc; }
+
+        // 带纹理的 VertexArray，纵向 4 行让上下边缘 alpha 渐隐（主体不透明）。
+        const float fadeTop = 40.f, fadeBot = 70.f;
+        float rowY[4] = { 0.f, fadeTop, dispH - fadeBot, dispH };
+        int   rowA[4] = { 0,   255,     255,             0     };
+        sf::VertexArray va(sf::PrimitiveType::TriangleStrip, 8);
+        for (int i = 0; i < 4; ++i)
+        {
+            float py = rowY[i];
+            float ty = y0 + py / sc;
+            sf::Color col(255, 255, 255, static_cast<std::uint8_t>(rowA[i]));
+            va[i * 2 + 0] = sf::Vertex{ sf::Vector2f{0.f,   py}, col, sf::Vector2f{x0,         ty} };
+            va[i * 2 + 1] = sf::Vertex{ sf::Vector2f{dispW, py}, col, sf::Vector2f{x0 + cropW, ty} };
+        }
+        sf::RenderStates st; st.texture = &opFigTex[op->id];
+        win.draw(va, st);
+    }
+    if (!hasFont) return;
+
+    // 2) 信息块（带黑描边，叠在立绘上也看得清）；text 返回文字宽，方便名字后接图标。
+    auto text = [&](const std::string& s, float tx, float ty, unsigned size, sf::Color c, bool bold) -> float {
         sf::Text t(font, sf::String::fromUtf8(s.begin(), s.end()), size);
         t.setFillColor(c);
         if (bold) t.setStyle(sf::Text::Bold);
-        t.setPosition(sf::Vector2f{px + 8.f, py + oy});
+        t.setOutlineThickness(2.f);
+        t.setOutlineColor(sf::Color(0, 0, 0, 210));
+        t.setPosition(sf::Vector2f{tx, ty});
         win.draw(t);
+        return t.getLocalBounds().size.x;
     };
-    text(std::string(op->name), 4.f, 16, sf::Color::White, true);
 
-    // 右上角：职业信息（例如「重装干员」），用职业主题色、右对齐
-    std::string roleName = ROLE_NAME[OP_DEF[op->id].role];
-    sf::Text rt(font, sf::String::fromUtf8(roleName.begin(), roleName.end()), 13);
-    rt.setFillColor(operatorColor(op->id));
-    sf::FloatRect rb = rt.getLocalBounds();
-    rt.setPosition(sf::Vector2f{px + pw - 8.f - (rb.position.x + rb.size.x), py + 8.f});
-    win.draw(rt);
+    // 名字（大）+ 名字右边的职业图标
+    float nameW = text(std::string(op->name), x, y, 30, sf::Color::White, true);
+    if (hasClassTex[role])
+    {
+        sf::Sprite ci(classTex[role]);
+        sf::Vector2u cs = classTex[role].getSize();
+        float sc = 30.f / float(std::max(cs.x, cs.y));
+        ci.setScale(sf::Vector2f{sc, sc});
+        ci.setPosition(sf::Vector2f{ x + nameW + 10.f, y + 6.f });
+        win.draw(ci);
+    }
 
-    text("血量 " + std::to_string(op->hp) + "/" + std::to_string(op->maxHp),
-         26.f, 14, sf::Color(190, 235, 190), false);
-    text("攻击 " + std::to_string(op->cs.atk) + "    防御 " + std::to_string(op->cs.def),
-         44.f, 14, sf::Color(215, 215, 225), false);
-    text(std::string("攻击类型 ") + (op->cs.magic ? "法术" : "物理"), 62.f, 14,
-         op->cs.magic ? sf::Color(205, 150, 240) : sf::Color(240, 190, 140), false);
+    text(ROLE_NAME[role], x, y + 42, 16, roleC, true);
+    text("攻击 " + std::to_string(op->cs.atk), x, y + 72, 15, sf::Color(245, 220, 175), false);
+    text("防御 " + std::to_string(op->cs.def), x, y + 94, 15, sf::Color(190, 215, 240), false);
+    text("法抗 " + std::to_string(int(op->cs.resist * 100)) + "%   阻挡 " + std::to_string(op->blockCount),
+         x, y + 116, 15, sf::Color(210, 205, 225), false);
+    text("生命 " + std::to_string(op->hp) + "/" + std::to_string(op->maxHp), x, y + 148, 14, sf::Color(190, 235, 190), false);
+    drawBar(win, x + 95.f, y + 174.f, 190.f, 10.f, op->hpRatio(), hpBackTex, hpFillTex, hasHpBack, hasHpFill,
+            sf::Color(40, 40, 48, 220), sf::Color(80, 200, 90));
+
+    if (op->skill)
+    {
+        text("技能 " + std::string(op->skill->name), x, y + 198, 16, sf::Color(255, 230, 140), true);
+        text(std::string(op->skill->autoTrigger ? "自动触发" : "手动触发") + "   充能 "
+             + std::to_string(int(op->skill->totalSP)) + " 秒", x, y + 224, 14, sf::Color(200, 210, 225), false);
+    }
 }
 
 // 画出所有飞行中的弹体：箭矢随方向旋转、法球直接飞（缺图兜底小圆点）。
@@ -431,18 +592,18 @@ static void drawProjectiles(sf::RenderWindow& win, const Game& g)
         if (k > 1.f) k = 1.f;
         sf::Vector2f pos = p.from + (p.to - p.from) * k;
 
-        if (!hasOpHit[p.opType])   // 没有该干员的 _hit 贴图 → 退化成一个职业色小圆点
+        if (!hasOpHit[p.opId])   // 没有该干员的 _hit 贴图 → 退化成一个职业色小圆点
         {
             sf::CircleShape dot(4.f);
             dot.setOrigin(sf::Vector2f{4.f, 4.f});
             dot.setPosition(pos);
-            dot.setFillColor(operatorColor(p.opType));
+            dot.setFillColor(operatorColor(p.opId));
             win.draw(dot);
             continue;
         }
-        bool spin = OP_DEF[p.opType].spin;             // 该干员的弹道是否转向（箭矢转、法球不转）
-        sf::Sprite spr(opHitTex[p.opType]);
-        sf::Vector2u ts = opHitTex[p.opType].getSize();
+        bool spin = OP_DEF[p.opId].spin;             // 该干员的弹道是否转向（箭矢转、法球不转）
+        sf::Sprite spr(opHitTex[p.opId]);
+        sf::Vector2u ts = opHitTex[p.opId].getSize();
         float target = spin ? CELL_W * 0.55f : CELL_W * 0.5f;
         float scale = target / float(std::max(ts.x, ts.y));
         spr.setScale(sf::Vector2f{scale, scale});
@@ -454,6 +615,30 @@ static void drawProjectiles(sf::RenderWindow& win, const Game& g)
             spr.setRotation(sf::degrees(ang + SNIPER_ARROW_BASE_DEG));
         }
         win.draw(spr);
+    }
+}
+
+// 技能触发时冒出的飘字（美术前的占位特效）：从干员上方向上飘 + 淡出，一律金色描边。
+// 文字来自后端 FloatText.text（= 技能的 fxText）；颜色/动画都在这里定，Skill 类不掺显示。
+static void drawFloatTexts(sf::RenderWindow& win, const Game& g)
+{
+    if (!hasFont) return;
+    for (const FloatText& f : g.floatTexts)
+    {
+        float frac = (f.dur > 0.f) ? f.t / f.dur : 1.f;      // 0→1 生命进度
+        if (frac > 1.f) frac = 1.f;
+        float   y = f.pos.y - CELL_H * 0.30f - frac * 34.f;  // 从干员上方起，随时间上飘
+        std::uint8_t a = std::uint8_t(255.f * (1.f - frac)); // 越接近消失越透明
+
+        sf::Text t(font, sf::String::fromUtf8(f.text.begin(), f.text.end()), 26);
+        t.setStyle(sf::Text::Bold);
+        t.setFillColor(sf::Color(255, 210, 70, a));          // 固定金色
+        t.setOutlineThickness(2.f);
+        t.setOutlineColor(sf::Color(0, 0, 0, a));
+        sf::FloatRect b = t.getLocalBounds();
+        t.setOrigin(sf::Vector2f{b.position.x + b.size.x / 2.f, b.position.y + b.size.y / 2.f});
+        t.setPosition(sf::Vector2f{f.pos.x, y});
+        win.draw(t);
     }
 }
 
@@ -494,6 +679,62 @@ static void drawRetreatButton(sf::RenderWindow& win, const Game& g)
     }
 }
 
+// 点选干员且它有技能时，在干员右下画技能图标：没好=压暗+上方显示 sp 数字；好了=正常亮+下方 READY 图标。
+static void drawSkillButton(sf::RenderWindow& win, const Game& g)
+{
+    if (g.retreat.row < 0) return;
+    const Operator* op = g.selectedOperator();
+    if (!op || !op->skill) return;
+    sf::FloatRect r = skillButtonRect(g.retreat);
+    sf::Vector2f  c{ r.position.x + r.size.x / 2.f, r.position.y + r.size.y / 2.f };
+    bool ready = op->skill->currentSP >= op->skill->totalSP;
+
+    if (hasSkillTex[op->id])
+    {
+        sf::Sprite ic(skillTex[op->id]);
+        sf::Vector2u ts = skillTex[op->id].getSize();
+        float sc = r.size.x / float(std::max(ts.x, ts.y));
+        ic.setScale(sf::Vector2f{sc, sc});
+        ic.setOrigin(ic.getLocalBounds().size / 2.f);
+        ic.setPosition(c);
+        ic.setColor(ready ? sf::Color(255, 255, 255) : sf::Color(110, 110, 120, 235));  // 没好压暗
+        win.draw(ic);
+    }
+    else   // 缺图兜底：方块
+    {
+        sf::RectangleShape box(r.size);
+        box.setPosition(r.position);
+        box.setFillColor(ready ? operatorColor(op->id) : sf::Color(70, 70, 80, 230));
+        box.setOutlineThickness(-2.f);
+        box.setOutlineColor(sf::Color(255, 255, 255, 200));
+        win.draw(box);
+    }
+
+    if (ready && hasReadyIconTex)   // 好了：图标下方 READY
+    {
+        sf::Sprite ri(readyIconTex);
+        sf::Vector2u ts = readyIconTex.getSize();
+        float sc = (r.size.x * 0.95f) / float(ts.x);
+        ri.setScale(sf::Vector2f{sc, sc});
+        ri.setOrigin(sf::Vector2f{ri.getLocalBounds().size.x / 2.f, 0.f});
+        ri.setPosition(sf::Vector2f{c.x, r.position.y + r.size.y + 2.f});
+        win.draw(ri);
+    }
+    else if (!ready && hasFont)   // 没好：倒计时数字覆盖在技能图标中央（黑描边保证在图标上可读）
+    {
+        std::string s = std::to_string(int(op->skill->currentSP)) + "/" + std::to_string(int(op->skill->totalSP));
+        sf::Text t(font, sf::String::fromUtf8(s.begin(), s.end()), 16);
+        t.setStyle(sf::Text::Bold);
+        t.setFillColor(sf::Color(255, 240, 150));
+        t.setOutlineThickness(2.f);
+        t.setOutlineColor(sf::Color(0, 0, 0, 205));
+        sf::FloatRect b = t.getLocalBounds();
+        t.setOrigin(b.position + b.size / 2.f);
+        t.setPosition(c);
+        win.draw(t);
+    }
+}
+
 // 明日方舟式底部部署栏：一排干员头像卡（_fig 立绘），高亮选中的那张；右下角显示 DP。
 static void drawDeployPanel(sf::RenderWindow& win, const Game& g)
 {
@@ -519,7 +760,7 @@ static void drawDeployPanel(sf::RenderWindow& win, const Game& g)
 
         if (hasOpAvatar[op_id])   // 头像（_avatar 256² 方图，直接等比填满方形卡片，各卡天然对齐）
         {
-            sf::Sprite av(opAvatarTex[op_id]);
+            sf::Sprite   av(opAvatarTex[op_id]);
             sf::Vector2u ts = opAvatarTex[op_id].getSize();
             av.setScale(sf::Vector2f{ r.size.x / float(ts.x), r.size.y / float(ts.y) });
             av.setPosition(r.position);
@@ -680,18 +921,62 @@ static void drawGameOver(sf::RenderWindow& win, const Game& g)
 }
 
 
+// 来袭预警：每波出怪前 LEAD 秒，在地图上闪动该波的行进路线（红折线 + 从起点跑到终点的亮点）。纯图元直绘。
+static void drawWavePreviews(sf::RenderWindow& win, const Game& g)
+{
+    const float LEAD  = 2.5f;    // 提前多少秒预警（可调）
+    const float BLINK = 3.0f;    // 闪动频率
+    const float RUNHZ = 1.2f;    // 跑动头每秒扫完几趟
+    auto thickLine = [&](sf::Vector2f a, sf::Vector2f b, float thick, sf::Color c) {   // 用旋转矩形画粗线段
+        sf::Vector2f d = b - a; float len = std::hypot(d.x, d.y);
+        sf::RectangleShape r(sf::Vector2f{len, thick});
+        r.setOrigin(sf::Vector2f{0.f, thick / 2.f});
+        r.setPosition(a);
+        r.setRotation(sf::degrees(std::atan2(d.y, d.x) * 180.f / 3.14159265f));
+        r.setFillColor(c);
+        win.draw(r);
+    };
+    for (const SpawnGroup& grp : SCHEDULE)
+    {
+        if (g.elapsed < grp.startTime - LEAD || g.elapsed >= grp.startTime) continue;   // 只在提前窗口内
+        const std::vector<Cell>& cells = routePath(grp.route);
+        if (cells.size() < 2) continue;
+        std::vector<sf::Vector2f> pts;                       // 格 → 像素中心
+        for (Cell c : cells) pts.push_back(cellCenter(c));
+
+        float blink = 0.55f + 0.45f * std::sin(g.elapsed * BLINK * 6.2831853f);   // ~0.1..1
+        std::uint8_t a = std::uint8_t(200.f * blink);
+        for (size_t i = 0; i + 1 < pts.size(); ++i)          // 整条路线：脉动红折线
+            thickLine(pts[i], pts[i + 1], 2.5f, sf::Color(230, 40, 40, a));
+
+        int nseg = int(pts.size()) - 1;                       // 跑动头：沿路线 S→E 循环
+        float tt  = std::fmod(g.elapsed * RUNHZ, 1.f) * float(nseg);
+        int   seg = std::min(int(tt), nseg - 1);
+        sf::Vector2f head = pts[seg] + (pts[seg + 1] - pts[seg]) * (tt - float(seg));
+        sf::CircleShape dot(5.f);
+        dot.setOrigin(sf::Vector2f{5.f, 5.f});
+        dot.setPosition(head);
+        dot.setFillColor(sf::Color(255, 90, 90));
+        win.draw(dot);
+    }
+}
+
+
 // ============================================================
 //  总入口：按图层顺序把整帧画出来（原 Game::draw）
 // ============================================================
 void render(sf::RenderWindow& win, const Game& g)
 {
     drawMap(win);
+    drawWavePreviews(win, g);                          // 来袭预警：出怪前闪动路线（画在地面、单位之下）
     drawSelectedRange(win, g);                         // 被点选干员的攻击范围（淡，在单位之下）
     for (const Operator& o : g.operators) drawOperator(win, o);
     for (const Enemy&    e : g.enemies)   drawEnemy(win, e);
     drawProjectiles(win, g);                           // 飞行中的弹体（在单位之上、UI 之下）
     drawSelectedInfo(win, g);                          // 被点选干员的信息小卡（在单位之上）
-    drawRetreatButton(win, g);                         // 撤退按钮浮在干员头顶
+    drawRetreatButton(win, g);                         // 撤退按钮浮在干员左上
+    drawSkillButton(win, g);                           // 技能图标浮在干员右下
+    drawFloatTexts(win, g);                            // 技能触发飘字（+C/+H，浮在最上层）
     drawTopStatus(win, g);                             // 正上方中间：进度 + 生命
     drawHud(win);
     drawDeployPanel(win, g);

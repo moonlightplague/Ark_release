@@ -1,5 +1,5 @@
 // ============================================================
-//  game.cpp —— ⚙️ 后端·规则的「实现」
+//  game.cpp —— ⚙️ 后端·规则的「实现」（M5：game.h 里各方法的函数体）
 // ============================================================
 //  game.h 里各方法只写了声明（一行），真正的函数体在这。
 //  这就是「分离编译」：接口(.h) 与 实现(.cpp) 分家。
@@ -20,13 +20,34 @@ int computeDamage(const CombatStats& a, const CombatStats& d)
 }
 
 
+// ---------- Unit（基类：血量 + 战斗节奏，Enemy/Operator 共用）----------
+
+// 血条比例 = 当前血量 / 最大血量（画血条用）。
+float Unit::hpRatio() const { return float(hp) / float(maxHp); }
+
+// 挨一下打：按自身防御/法抗把攻击换算成实际伤害扣血。
+void Unit::takeDamage(const CombatStats& atk) { hp -= computeDamage(atk, cs); }
+
+// 推进攻击节奏：先衰减出手动画，再累加攻击计时器；攒够一个攻击间隔就返回 true（该出手了）。
+bool Unit::attackReady(float dt)
+{
+    if (atkAnim > 0.f) { atkAnim -= dt; if (atkAnim < 0.f) atkAnim = 0.f; }
+    atkTimer += dt;
+    return atkTimer >= cs.interval;
+}
+
+void Unit::onAttack()   { atkTimer = 0.f; atkAnim = ATK_ANIM_TIME; }   // 出手了：计时器归零 + 触发摇一下
+void Unit::holdAttack() { atkTimer = cs.interval; }                    // 没目标：保持就绪，一有目标立刻打
+
+
 // ---------- Enemy ----------
 
 // 构造：从 ENEMY_DEF[t] 取该种敌人的血量/移速/能否被阻挡/战斗属性来初始化（成员初始化列表）。
+// 先调基类 Unit 的构造（填血量 + 战斗属性 + 攻击计时器），再初始化敌人特有的字段。
 Enemy::Enemy(Cell start, int rid, int t, int id_, float startDelay)
-    : cell(start), prev(start), routeId(rid), type(t), id(id_),
-      hp(ENEMY_DEF[t].maxHp), maxHp(ENEMY_DEF[t].maxHp), blockable(ENEMY_DEF[t].blockable),
-      cs(ENEMY_DEF[t].cs), atkTimer(cs.interval), atkAnim(0.f), alive(true), blocked(false),
+    : Unit(ENEMY_DEF[t].maxHp, ENEMY_DEF[t].cs),
+      cell(start), prev(start), routeId(rid), pathIndex(0), type(t), id(id_),
+      blockable(ENEMY_DEF[t].blockable), alive(true), blocked(false),
       stepTime(ENEMY_DEF[t].stepTime), step(startDelay) {}
 
 // 每格用时：spawnWaves 排错峰出场时按 type 查表（实例还没造出来）。
@@ -44,47 +65,26 @@ bool Enemy::update(float dt, bool blocked)
     {
         if (blocked) { step = stepTime; return false; }   // 被干员挡住：不走（战斗结算里去打它）
         step -= stepTime;
-        Cell cameFrom = prev;                          // 真正的来路（到达 cell 之前所在的格）——必须先存下来
-        prev = cell;                                   // 这一格才成为「上一格」（渲染插值 + 下次判来路用）
-        if (isExit(cell)) { alive = false; return true; }   // 已在终点 E → 漏了
-
-        // 沿自己的路线走：邻格里那个「标了 R/E、且不是来路(cameFrom)」的格子就是下一步。
-        // （每条路线是一条单线，除起点/终点外每格恰有两个路线邻格，排除来路即得去路。）
-        for (Cell d : { DIR_LEFT, DIR_UP, DIR_DOWN, DIR_RIGHT })
-        {
-            Cell n = cell + d;
-            if (inBounds(n) && n != cameFrom)
-            {
-                char t = routeChar(routeId, n);
-                if (t == 'R' || t == 'E') { cell = n; break; }
-            }
-        }
+        // 沿有序路线前进一格：按下标 pathIndex 取下一个路点（支持绕圈/重复经过同一格）。
+        const std::vector<Cell>& path = routePath(routeId);
+        if (pathIndex + 1 >= int(path.size())) { alive = false; return true; }   // 已到序列末尾(终点) → 漏进蓝门
+        prev = cell;                                   // 上一格（渲染滑行插值用）
+        ++pathIndex;
+        cell = path[pathIndex];
     }
     return false;
 }
 
-// —— Enemy 的封装成员（把「对象对自己做的事」收进对象）——
-
-// 血条比例 = 当前血量 / 最大血量（画血条用）。
-float Enemy::hpRatio() const { return float(hp) / float(maxHp); }
-
-// 推进攻击节奏：先衰减出手动画，再累加攻击计时器；攒够一个攻击间隔就返回 true（该出手了）。
-bool Enemy::attackReady(float dt)
-{
-    if (atkAnim > 0.f) { atkAnim -= dt; if (atkAnim < 0.f) atkAnim = 0.f; }
-    atkTimer += dt;
-    return atkTimer >= cs.interval;
-}
-
-void Enemy::onAttack()   { atkTimer = 0.f; atkAnim = ATK_ANIM_TIME; }   // 出手了：计时器归零 + 触发贴图摇一下
-void Enemy::holdAttack() { atkTimer = cs.interval; }                    // 没目标：保持就绪，一有目标立刻打
-
-// 挨一下打：按自身防御/法抗把攻击换算成实际伤害扣血；血空了就下场。
+// —— Enemy 特有：takeDamage 重写（复用基类扣血 + 敌人特有的「血空即下场」）——
+// 其余 hpRatio/attackReady/onAttack/holdAttack 直接继承 Unit（见上方 Unit 段），这里不必再写。
 void Enemy::takeDamage(const CombatStats& atk)
 {
-    hp -= computeDamage(atk, cs);
-    if (hp <= 0) alive = false;
+    Unit::takeDamage(atk);        // 复用基类：按防御/法抗算实伤扣血
+    if (hp <= 0) alive = false;   // 敌人特有：血空了就下场
 }
+
+
+// 技能(Skill)/增益(Buff) 的各子类实现 + skillFor 已挪到 skill.cpp（基类在 skill.h）。
 
 
 // ---------- Operator ----------
@@ -92,15 +92,16 @@ void Enemy::takeDamage(const CombatStats& atk)
 // 构造：从 OP_DEF[op_id] 取该干员的血量/费用/名字/战斗属性/阻挡数/索敌模式来初始化
 // （成员初始化列表；可对照上面 Enemy 的构造函数）。
 Operator::Operator(Cell c, int op_id)
-    : cell(c), id(op_id),
-      hp(OP_DEF[op_id].maxHp), maxHp(OP_DEF[op_id].maxHp), cost(OP_DEF[op_id].cost), name(OP_DEF[op_id].name),
-      cs(OP_DEF[op_id].cs), blockCount(OP_DEF[op_id].block), target(OP_DEF[op_id].target),
-      atkTimer(cs.interval), atkAnim(0.f) {}
+    : Unit(OP_DEF[op_id].maxHp, OP_DEF[op_id].cs),
+      cell(c), id(op_id),
+      cost(OP_DEF[op_id].cost), name(OP_DEF[op_id].name),
+      blockCount(OP_DEF[op_id].block), target(OP_DEF[op_id].target),
+      skill(skillFor(op_id)) {}
 
 // 按干员编号 op_id 查数据（部署前还没有实例时用；都从 OP_DEF 取，不是按职业写死）。
 int         Operator::costOf(int op_id) { return OP_DEF[op_id].cost; }   // 部署费用
 const char* Operator::nameOf(int op_id) { return OP_DEF[op_id].name; }   // 干员名
-int         Operator::role  (int op_id) { return OP_DEF[op_id].role; }   // 职业（OP_SNIPER/DEFENDER/CASTER）
+int         Operator::role  (int op_id) { return OP_DEF[op_id].role; }   // 职业（OP_SNIPER/DEFENDER/CASTER/VANGUARD）
 
 // c 格是否落在本干员攻击范围内（方形：行差、列差都 ≤ 射程半径）。
 bool Operator::covers(Cell c) const
@@ -109,25 +110,8 @@ bool Operator::covers(Cell c) const
            std::abs(c.col - cell.col) <= cs.rangeRadius;
 }
 
-// 血条比例 = 当前血量 / 最大血量（画血条用）。
-float Operator::hpRatio() const { return float(hp) / float(maxHp); }
-
-// 推进攻击节奏：先衰减出手动画，再累加攻击计时器；攒够一个攻击间隔就返回 true。
-bool Operator::attackReady(float dt)
-{
-    if (atkAnim > 0.f) { atkAnim -= dt; if (atkAnim < 0.f) atkAnim = 0.f; }
-    atkTimer += dt;
-    return atkTimer >= cs.interval;
-}
-
-void Operator::onAttack()   { atkTimer = 0.f; atkAnim = ATK_ANIM_TIME; }   // 出手了：计时器归零 + 触发立绘摇一下
-void Operator::holdAttack() { atkTimer = cs.interval; }                    // 没目标：保持就绪，一有目标立刻打
-
-// 干员挨打：按自身防御/法抗算实伤扣血（干员没有 alive 字段，倒下由 cullDead 按 hp<=0 处理）。
-void Operator::takeDamage(const CombatStats& atk)
-{
-    hp -= computeDamage(atk, cs);
-}
+// 干员的 hpRatio/takeDamage/attackReady/onAttack/holdAttack 全部继承自基类 Unit（见上方 Unit 段），
+// 这里无需再写。（干员没有 alive 字段，倒下由 cullDead 按 hp<=0 处理。）
 
 
 // ---------- Game：编排 ----------
@@ -155,11 +139,42 @@ void Game::update(float dt)
 {
     if (gameOver) return;
 
+    elapsed += dt;                                     // 累计游戏时间（来袭预警按它判断波次是否临近）
+
     dpTimer += dt;                                     // DP 每秒回复
     if (dpTimer >= dpInterval) { dpTimer -= dpInterval; ++dp; }
 
     for (int op_id = 0; op_id < OP_COUNTS; op_id++)     // 干员再部署冷却倒计时
         if (opCooldown[op_id] > 0.f) { opCooldown[op_id] -= dt; if (opCooldown[op_id] < 0.f) opCooldown[op_id] = 0.f; }
+
+    // 技能：按时间充能；自动技能技力满则释放（一句 op.skill->activate 经基类指针跑到不同子类 = 多态）
+    for (Operator& op : operators)
+        if (op.skill)
+        {
+            Skill& sk = *op.skill;                                    // 当前技力 currentSP 就存在这个技能对象里
+            if (sk.currentSP < sk.totalSP) sk.currentSP += dt;        // ← 随时间充能：每帧 +dt（这一帧的秒数）
+            if (sk.autoTrigger && sk.currentSP >= sk.totalSP)
+            {
+                sk.activate(op, *this);
+                if (sk.fxText && sk.fxText[0] != '\0')                // 空文字 = 不冒特效
+                    floatTexts.push_back({ cellCenter(op.cell), sk.fxText });
+                sk.currentSP = 0.f;
+            }
+        }
+
+    // 增益：每帧从「原始属性」重算 cs，再依次叠加所有生效 buff；过期的删掉。
+    // 从 base_cs 重算是关键——这样乘法型增益（×1.5）也不会逐帧越滚越高，多 buff 叠加、任意顺序都稳定。
+    for (Operator& op : operators)
+    {
+        op.cs = op.base_cs;                                 // 从原始属性起步（清掉上一帧叠加的效果）
+        for (auto& b : op.buffs) b->apply(op.cs);           // 依次叠加每个 buff（← 多态：各改各的）
+        for (size_t i = 0; i < op.buffs.size(); )           // 倒计时 + 过期移除（照 cullDead 的索引删除写法）
+        {
+            op.buffs[i]->remaining -= dt;
+            if (op.buffs[i]->remaining <= 0.f) op.buffs.erase(op.buffs.begin() + i);   // buff 析构时 unique_ptr 自动销毁
+            else ++i;
+        }
+    }
 
     // 1) 移动：同格有干员就可能被挡，但每个干员最多挡「阻挡数(blockCount)」个敌人，多出来的放行
     for (Operator& op : operators) op.blockUsed = 0;   // 每帧先把各干员的「已挡数」清零
@@ -182,6 +197,10 @@ void Game::update(float dt)
     for (Projectile& p : projectiles) p.t += dt;       // 推进弹体，飞完就回收
     projectiles.erase(std::remove_if(projectiles.begin(), projectiles.end(),
                       [](const Projectile& p){ return p.t >= p.dur; }), projectiles.end());
+
+    for (FloatText& f : floatTexts) f.t += dt;         // 推进技能飘字，飘完就回收
+    floatTexts.erase(std::remove_if(floatTexts.begin(), floatTexts.end(),
+                     [](const FloatText& f){ return f.t >= f.dur; }), floatTexts.end());
 
     // 4) 剩余敌人 = 队列里还剩几个（含未进场的）；再判胜负
     remainingEnemies = int(enemies.size());
@@ -234,7 +253,7 @@ void Game::cullDead()
             opCooldown[operators[i].id] = DEPLOY_COOLDOWN;   // 复用「再部署冷却」
             if (retreat == operators[i].cell)
                 retreat = { -1, -1 };                          // 正弹着它的撤退按钮就收起
-            operators.erase(operators.begin() + i);
+            operators.erase(operators.begin() + i);            // 阵亡移除：干员析构时 unique_ptr 自动销毁它的技能对象
         }
         else i++;
     }
@@ -259,10 +278,55 @@ Enemy* Game::findEnemyInRange(const Operator& op)
 {
     switch (op.target)
     {
-        // ★ 任务2：加一个 case 处理巡林者「离出口最近」——仿下面默认 case 的循环，
-        //   扫一遍够得着的敌人，留 dist2ToNearestExit(e.cell) 最小的那个，最后 return 它。
-        //   （dist2ToNearestExit 里用 norm2 + 你在任务1写的 operator-。）
-        // ★ 任务3：加一个 case 处理蕾缪安「防御最高」——同法，留 e.cs.def 最大的那个。
+        case TARGET_NEAREST_EXIT:   // 离出口最近：扫一遍够得着的敌人，留最靠近门的
+        {
+            Enemy* best = nullptr;
+            for (Enemy& e : enemies)
+            {
+                if (!e.alive || !e.onField() || e.hp <= 0 || !op.covers(e.cell)) continue;
+                if (!best || dist2ToNearestExit(e.cell) < dist2ToNearestExit(best->cell)) best = &e;
+            }
+            return best;
+        }
+        case TARGET_HIGHEST_DEF:    // 防御最高：扫一遍，留防御最高的
+        {
+            Enemy* best = nullptr;
+            for (Enemy& e : enemies)
+            {
+                if (!e.alive || !e.onField() || e.hp <= 0 || !op.covers(e.cell)) continue;
+                if (!best || e.cs.def > best->cs.def) best = &e;
+            }
+            return best;
+        }
+        case TARGET_LOWEST_DEF:    // 防御最低：扫一遍，留防御最低的
+        {
+            Enemy* best = nullptr;
+            for (Enemy& e : enemies)
+            {
+                if (!e.alive || !e.onField() || e.hp <= 0 || !op.covers(e.cell)) continue;
+                if (!best || e.cs.def < best->cs.def) best = &e;
+            }
+            return best;
+        }
+        case TARGET_BLOCKED_LOWEST_HP:   // 重装：先打「自己正挡住的敌人」里血最低的；没挡住谁则打范围内血最低
+        {
+            Enemy* best = nullptr;
+            // 第一优先：此刻正被本干员阻挡的敌人（在本干员格子上、且本帧被挡住）里，血量最低的
+            for (Enemy& e : enemies)
+            {
+                if (!e.alive || !e.onField() || e.hp <= 0) continue;
+                if (!(e.blocked && e.cell == op.cell)) continue;   // 只看「本干员正挡着」的那些
+                if (!best || e.hp < best->hp) best = &e;
+            }
+            if (best) return best;
+            // 没挡住任何敌人 → 退而攻击范围内血量最低的
+            for (Enemy& e : enemies)
+            {
+                if (!e.alive || !e.onField() || e.hp <= 0 || !op.covers(e.cell)) continue;
+                if (!best || e.hp < best->hp) best = &e;
+            }
+            return best;
+        }
         case TARGET_FIRST:
         default:                    // 默认：射程内「第一个」够得着的敌人
         {
@@ -296,6 +360,13 @@ void Game::handleClick(float mx, float my)
     {
         retreatAt(retreat);
         retreat = { -1, -1 };                            // 收起按钮
+        return;
+    }
+
+    // 1.5) 技能图标命中：点选干员的技能图标 → 手动技能且就绪则释放
+    if (retreat.row >= 0 && skillButtonRect(retreat).contains(sf::Vector2f{mx, my}))
+    {
+        activateSkillAt(retreat);
         return;
     }
 
@@ -334,8 +405,9 @@ bool Game::canPlaceHere(Cell c, int op_id) const
 {
     if (c.row < 0 || c.row >= GRID_H || c.col < 0 || c.col >= GRID_W) return false;
     char t = map[c.row][c.col];
-    // 由职业定站位：重装(OP_DEFENDER)近战→地面 '#'；其余(狙击/术师)远程→高台 'P'。
-    return OP_DEF[op_id].role == OP_DEFENDER ? (t == '#') : (t == 'P');
+    // 由职业定站位：近战(重装 OP_DEFENDER / 先锋 OP_VANGUARD)→地面 '#'；远程(狙击/术师)→高台 'P'。
+    bool ground = (OP_DEF[op_id].role == OP_DEFENDER || OP_DEF[op_id].role == OP_VANGUARD);
+    return ground ? (t == '#') : (t == 'P');
 }
 bool Game::isCellOccupied(Cell c) const
 {
@@ -370,8 +442,22 @@ bool Game::retreatAt(Cell c)
         {
             dp += operators[i].cost / 2;                       // 返还部署费一半（向下取整）
             opCooldown[operators[i].id] = DEPLOY_COOLDOWN;
-            operators.erase(operators.begin() + i);
+            operators.erase(operators.begin() + i);            // 撤退移除：干员析构时 unique_ptr 自动销毁它的技能对象
             return true;
         }
     return false;
+}
+
+// 点技能图标：该格干员若技能是「手动」且已就绪，就释放（自动技能不受此影响，满了会自己放）。
+void Game::activateSkillAt(Cell c)
+{
+    for (Operator& op : operators)
+        if (op.cell == c && op.skill && !op.skill->autoTrigger && op.skill->currentSP >= op.skill->totalSP)
+        {
+            op.skill->activate(op, *this);
+            if (op.skill->fxText && op.skill->fxText[0] != '\0')     // 空文字 = 不冒特效
+                floatTexts.push_back({ cellCenter(op.cell), op.skill->fxText });
+            op.skill->currentSP = 0.f;
+            return;
+        }
 }
